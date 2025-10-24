@@ -114,6 +114,8 @@ const container = document.getElementById('container');
   renderer.shadowMap.enabled = true;              
   renderer.shadowMap.type = THREE.VSMShadowMap;              
   renderer.toneMapping = THREE.ACESFilmicToneMapping;              
+  // We'll render the world, then overlay the FPS arms in a second pass
+  renderer.autoClear = false;              
   container.appendChild(renderer.domElement);             
           
   const stats = new Stats();              
@@ -594,6 +596,24 @@ let currentArmsAction = null;
 const armsLoader = new GLTFLoader().setPath('./models/gltf/');          
 armsLoader.load('fps_arms.glb', (gltf) => {          
   fpsArms = gltf.scene;          
+  
+  // Put arms on their own render layer and make them ignore depth/fog/shadows
+  fpsArms.layers.set(1);
+  fpsArms.traverse((obj) => {
+    if (obj.isMesh) {
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.renderOrder = 999; // draw after world
+      obj.frustumCulled = false; // never cull the viewmodel
+      const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+      materials.forEach((mat) => {
+        if (!mat) return;
+        mat.depthTest = false;   // don't let world occlude arms
+        mat.depthWrite = false;  // arms don't write to depth either
+        mat.fog = false;         // ignore scene fog
+      });
+    }
+  });
           
   // Scale & position          
   fpsArms.scale.set(0.11, 0.11, 0.11);          
@@ -674,7 +694,15 @@ function animate() {
     playerModel.rotation.y = camera.rotation.y + Math.PI;  
   }  
   
-  renderer.render(scene, camera);  
+  // First pass: render the world only (layer 0)
+  renderer.clear();
+  camera.layers.set(0);
+  renderer.render(scene, camera);
+  
+  // Second pass: clear depth and render FPS arms overlay (layer 1)
+  renderer.clearDepth();
+  camera.layers.set(1);
+  renderer.render(scene, camera);
   stats.update();  
 }  
         
