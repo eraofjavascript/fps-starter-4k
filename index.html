@@ -9,6 +9,8 @@
       #joystick-zone { position: fixed; left: 10px; bottom: 10px; width: 120px; height: 120px; border-radius: 50%; touch-action: none; }            
       #joystick-base { position:absolute; left:0; top:0; width:120px; height:120px; border-radius:50%; outline:2px solid #fff8; }            
       #joystick-stick{ position:absolute; width:50px; height:50px; left:35px; top:35px; border-radius:50%; background:#fff8; }            
+      #collision-indicator { position: fixed; top: 50px; left: 16px; padding: 8px 12px; background: rgba(255, 0, 0, 0.8); color: white; border-radius: 4px; font-size: 14px; display: none; }
+      #debug-info { position: fixed; top: 16px; left: 16px; color: white; font-size: 12px; background: rgba(0, 0, 0, 0.5); padding: 8px; border-radius: 4px; display: none; }
       canvas { touch-action: none; }            
     </style>            
   </head>              
@@ -18,6 +20,11 @@
     <div id="joystick-zone">              
       <div id="joystick-base"></div>              
       <div id="joystick-stick"></div>              
+    </div>
+    <div id="collision-indicator">Arms Collision Detected</div>
+    <div id="debug-info">
+      Press 'C' to toggle collision debug<br>
+      Retraction: <span id="retraction-value">0%</span>
     </div>    <!-- Importmap using official CDN -->            
 <script type="importmap">            
   {            
@@ -162,7 +169,35 @@ enableThirdPersonDebug(scene, camera, playerCollider, renderer);
   const vector3 = new THREE.Vector3();              
           
   // ---------- INPUT ----------            
-  document.addEventListener('keydown', (e) => { keyStates[e.code] = true; });              
+  document.addEventListener('keydown', (e) => { 
+    keyStates[e.code] = true; 
+    
+    // Toggle arms collision debug with 'C' key
+    if (e.code === 'KeyC') {
+      debugArmsCollision = !debugArmsCollision;
+      console.log('Arms collision debug:', debugArmsCollision);
+      
+      if (debugArmsCollision && debugSpheres.length === 0) {
+        // Create debug spheres
+        armsCollisionSpheres.forEach(collisionSphere => {
+          const geometry = new THREE.SphereGeometry(collisionSphere.radius, 8, 8);
+          const material = new THREE.MeshBasicMaterial({ 
+            color: 0xff0000, 
+            transparent: true, 
+            opacity: 0.3,
+            wireframe: true 
+          });
+          const debugSphere = new THREE.Mesh(geometry, material);
+          scene.add(debugSphere);
+          debugSpheres.push(debugSphere);
+        });
+      } else if (!debugArmsCollision) {
+        // Remove debug spheres
+        debugSpheres.forEach(sphere => scene.remove(sphere));
+        debugSpheres = [];
+      }
+    }
+  });              
   document.addEventListener('keyup',   (e) => { keyStates[e.code] = false; });            
           
   container.addEventListener('mousedown', () => {            
@@ -589,7 +624,11 @@ fbxLoader.setPath('./animations/player/').load('walk.fbx', (walkFbx) => {
 let fpsArms = null;          
 let fpsArmsMixer = null;          
 let fpsArmsActions = {}; // Store animations by number          
-let currentArmsAction = null;          
+let currentArmsAction = null;
+let fpsArmsOriginalPosition = new THREE.Vector3();
+let fpsArmsOriginalRotation = new THREE.Euler();
+let armsCollisionSpheres = [];
+let armsRetractAmount = 0; // How much to retract arms when hitting walls
           
 const armsLoader = new GLTFLoader().setPath('./models/gltf/');          
 armsLoader.load('fps_arms.glb', (gltf) => {          
@@ -599,10 +638,17 @@ armsLoader.load('fps_arms.glb', (gltf) => {
   fpsArms.scale.set(0.11, 0.11, 0.11);          
   fpsArms.position.set(0.1100, -0.105, -0.079);    //y bigger means lower      z smaller means closer
   fpsArms.rotation.set(0, Math.PI-0.08, 0);          
+  
+  // Store original position and rotation for collision calculations
+  fpsArmsOriginalPosition.copy(fpsArms.position);
+  fpsArmsOriginalRotation.copy(fpsArms.rotation);
           
   // Attach to camera          
   camera.add(fpsArms);          
-  scene.add(camera);          
+  scene.add(camera);
+  
+  // Create collision detection spheres for arms
+  setupArmsCollisionSpheres();
           
   // Create mixer          
   fpsArmsMixer = new THREE.AnimationMixer(fpsArms);          
@@ -617,7 +663,155 @@ fpsArmsActions[2].timeScale = 6; // walk
   // Play idle animation (1) by default          
   currentArmsAction = fpsArmsActions[1];          
   currentArmsAction.play();          
-});          
+});
+
+// ---------- FPS Arms Collision System ----------
+let debugArmsCollision = false; // Set to true to visualize collision spheres
+let debugSpheres = [];
+
+function setupArmsCollisionSpheres() {
+  // Define collision points relative to the arms (in local space)
+  const collisionPoints = [
+    { name: 'leftHand', position: new THREE.Vector3(-0.8, -0.3, -1.2), radius: 0.08 },
+    { name: 'rightHand', position: new THREE.Vector3(0.8, -0.3, -1.2), radius: 0.08 },
+    { name: 'leftElbow', position: new THREE.Vector3(-0.6, 0.1, -0.8), radius: 0.06 },
+    { name: 'rightElbow', position: new THREE.Vector3(0.6, 0.1, -0.8), radius: 0.06 },
+    { name: 'leftShoulder', position: new THREE.Vector3(-0.4, 0.3, -0.4), radius: 0.05 },
+    { name: 'rightShoulder', position: new THREE.Vector3(0.4, 0.3, -0.4), radius: 0.05 },
+    { name: 'weaponTip', position: new THREE.Vector3(0, -0.2, -1.5), radius: 0.04 },
+    { name: 'weaponMid', position: new THREE.Vector3(0, -0.1, -1.0), radius: 0.05 },
+    { name: 'leftWrist', position: new THREE.Vector3(-0.7, -0.2, -1.0), radius: 0.04 },
+    { name: 'rightWrist', position: new THREE.Vector3(0.7, -0.2, -1.0), radius: 0.04 }
+  ];
+  
+  armsCollisionSpheres = collisionPoints.map(point => ({
+    name: point.name,
+    localPosition: point.position.clone(),
+    worldPosition: new THREE.Vector3(),
+    radius: point.radius,
+    sphere: new THREE.Sphere(new THREE.Vector3(), point.radius)
+  }));
+  
+  // Create debug visualization spheres
+  if (debugArmsCollision) {
+    armsCollisionSpheres.forEach(collisionSphere => {
+      const geometry = new THREE.SphereGeometry(collisionSphere.radius, 8, 8);
+      const material = new THREE.MeshBasicMaterial({ 
+        color: 0xff0000, 
+        transparent: true, 
+        opacity: 0.3,
+        wireframe: true 
+      });
+      const debugSphere = new THREE.Mesh(geometry, material);
+      scene.add(debugSphere);
+      debugSpheres.push(debugSphere);
+    });
+  }
+}
+
+function updateArmsCollisionSpheres() {
+  if (!fpsArms || armsCollisionSpheres.length === 0) return;
+  
+  // Update world positions of collision spheres
+  const armsWorldMatrix = new THREE.Matrix4();
+  camera.updateMatrixWorld();
+  fpsArms.updateMatrixWorld();
+  armsWorldMatrix.multiplyMatrices(camera.matrixWorld, fpsArms.matrix);
+  
+  armsCollisionSpheres.forEach((collisionSphere, index) => {
+    // Transform local position to world position
+    collisionSphere.worldPosition.copy(collisionSphere.localPosition);
+    collisionSphere.worldPosition.applyMatrix4(armsWorldMatrix);
+    collisionSphere.sphere.center.copy(collisionSphere.worldPosition);
+    
+    // Update debug visualization
+    if (debugArmsCollision && debugSpheres[index]) {
+      debugSpheres[index].position.copy(collisionSphere.worldPosition);
+    }
+  });
+}
+
+function checkArmsCollisions() {
+  if (!worldOctree || armsCollisionSpheres.length === 0) return 0;
+  
+  let maxRetraction = 0;
+  let collisionCount = 0;
+  
+  armsCollisionSpheres.forEach((collisionSphere, index) => {
+    const result = worldOctree.sphereIntersect(collisionSphere.sphere);
+    if (result && result.depth > 0) {
+      // Calculate how much we need to retract based on collision depth
+      const retraction = result.depth / collisionSphere.radius;
+      maxRetraction = Math.max(maxRetraction, retraction);
+      collisionCount++;
+      
+      // Color debug spheres red when colliding
+      if (debugArmsCollision && debugSpheres[index]) {
+        debugSpheres[index].material.color.setHex(0xff0000);
+        debugSpheres[index].material.opacity = 0.6;
+      }
+    } else {
+      // Color debug spheres green when not colliding
+      if (debugArmsCollision && debugSpheres[index]) {
+        debugSpheres[index].material.color.setHex(0x00ff00);
+        debugSpheres[index].material.opacity = 0.3;
+      }
+    }
+  });
+  
+  // More aggressive retraction if multiple collision points
+  if (collisionCount > 1) {
+    maxRetraction *= 1.2;
+  }
+  
+  return Math.min(maxRetraction, 0.9); // Cap retraction at 90%
+}
+
+function updateArmsPosition() {
+  if (!fpsArms) return;
+  
+  // Update collision spheres
+  updateArmsCollisionSpheres();
+  
+  // Check for collisions and get retraction amount
+  const targetRetraction = checkArmsCollisions();
+  
+  // Smoothly interpolate retraction amount (faster response for collision, slower for release)
+  const lerpSpeed = targetRetraction > armsRetractAmount ? 0.25 : 0.12;
+  armsRetractAmount = THREE.MathUtils.lerp(armsRetractAmount, targetRetraction, lerpSpeed);
+  
+  // Update UI indicators
+  const collisionIndicator = document.getElementById('collision-indicator');
+  const retractionValue = document.getElementById('retraction-value');
+  const debugInfo = document.getElementById('debug-info');
+  
+  if (armsRetractAmount > 0.05) {
+    collisionIndicator.style.display = 'block';
+  } else {
+    collisionIndicator.style.display = 'none';
+  }
+  
+  if (debugArmsCollision) {
+    debugInfo.style.display = 'block';
+    retractionValue.textContent = Math.round(armsRetractAmount * 100) + '%';
+  } else {
+    debugInfo.style.display = 'none';
+  }
+  
+  // Apply retraction by moving arms back and slightly down
+  const retractedPosition = fpsArmsOriginalPosition.clone();
+  retractedPosition.z += armsRetractAmount * 0.35; // Move back
+  retractedPosition.y -= armsRetractAmount * 0.08; // Move slightly down
+  retractedPosition.x += armsRetractAmount * 0.02; // Slight inward movement
+  
+  // Apply slight rotation when retracting (arms pull back)
+  const retractedRotation = fpsArmsOriginalRotation.clone();
+  retractedRotation.x += armsRetractAmount * 0.25; // Tilt up slightly when retracting
+  retractedRotation.y += armsRetractAmount * 0.1; // Slight twist
+  
+  fpsArms.position.copy(retractedPosition);
+  fpsArms.rotation.copy(retractedRotation);
+}          
       
       // ---------- OOB teleport ----------            
   function teleportPlayerIfOob() {              
@@ -656,6 +850,9 @@ function animate() {
     desiredArmsAction.reset().fadeIn(0.2).play();  
     currentArmsAction = desiredArmsAction;  
   }  
+  
+  // ---------- Update FPS Arms Collision ----------
+  updateArmsPosition();
   
   // ---------- Switch body animations ----------  
   if (playerMixer) {  
